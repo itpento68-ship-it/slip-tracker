@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>บันทึกสลิปรายรับ-รายจ่าย AI</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+</head>
+<body class="bg-slate-100 min-h-screen p-4 font-sans">
+
+  <div class="max-w-md mx-auto space-y-4">
+    <div class="bg-white p-5 rounded-2xl shadow-sm">
+      <h1 class="text-xl font-bold text-slate-800 mb-3">🧾 โยนสลิปจดบัญชี AI</h1>
+      <div class="grid grid-cols-2 gap-3 text-center">
+        <div class="bg-emerald-50 p-3 rounded-xl">
+          <div class="text-xs text-emerald-600 font-medium">รายรับรวม</div>
+          <div id="totalIncome" class="text-lg font-bold text-emerald-700">0.00 ฿</div>
+        </div>
+        <div class="bg-rose-50 p-3 rounded-xl">
+          <div class="text-xs text-rose-600 font-medium">รายจ่ายรวม</div>
+          <div id="totalExpense" class="text-lg font-bold text-rose-700">0.00 ฿</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="bg-white p-5 rounded-2xl shadow-sm text-center">
+      <label for="slipInput" class="cursor-pointer block border-2 border-dashed border-indigo-300 rounded-xl p-6 hover:bg-indigo-50 transition">
+        <div class="text-3xl mb-2">📸</div>
+        <div class="font-semibold text-indigo-600">แตะเพื่อเลือกรูปสลิป</div>
+        <div class="text-xs text-slate-400 mt-1">ระบบจะอ่านยอดเงินและบันทึกให้อัตโนมัติ</div>
+      </label>
+      <input type="file" id="slipInput" accept="image/*" class="hidden">
+
+      <div id="loadingBox" class="hidden mt-4 text-sm text-indigo-600 font-medium animate-pulse">
+        ⏳ AI กำลังอ่านข้อมูลจากสลิป...
+      </div>
+    </div>
+
+    <div class="bg-white p-5 rounded-2xl shadow-sm">
+      <h2 class="font-bold text-slate-700 mb-3">รายการล่าสุด</h2>
+      <div id="transactionList" class="space-y-3 text-sm">
+        <div class="text-slate-400 text-center py-4">กำลังโหลดข้อมูล...</div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // 🔴 แก้ไข 2 บรรทัดนี้ ใส่ค่าจาก Supabase ของคุณ
+    const SUPABASE_URL = 'https://YOUR_PROJECT_ID.supabase.co';
+    const SUPABASE_ANON_KEY = 'YOUR_ANON_PUBLIC_KEY';
+    const db = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+    const slipInput = document.getElementById('slipInput');
+    const loadingBox = document.getElementById('loadingBox');
+
+    function resizeImage(file, maxWidth = 800) {
+      return new Promise((resolve) => {
+        const reader = new FileReader();
+        reader.onload = (e) => {
+          const img = new Image();
+          img.onload = () => {
+            const canvas = document.createElement('canvas');
+            const scale = Math.min(1, maxWidth / img.width);
+            canvas.width = img.width * scale;
+            canvas.height = img.height * scale;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
+            resolve({
+              base64: dataUrl.split(',')[1],
+              mimeType: 'image/jpeg'
+            });
+          };
+          img.src = e.target.result;
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+
+    slipInput.addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+
+      loadingBox.classList.remove('hidden');
+      try {
+        const { base64, mimeType } = await resizeImage(file);
+        
+        const res = await fetch('/api/parse-slip', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ imageBase64: base64, mimeType })
+        });
+
+        const result = await res.json();
+        if (!result.success) throw new Error(result.error);
+
+        await loadTransactions();
+      } catch (err) {
+        alert('เกิดข้อผิดพลาด: ' + err.message);
+      } finally {
+        loadingBox.classList.add('hidden');
+        slipInput.value = '';
+      }
+    });
+
+    async function loadTransactions() {
+      const { data, error } = await db
+        .from('transactions')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(30);
+
+      if (error) return console.error(error);
+
+      let income = 0, expense = 0;
+      const listEl = document.getElementById('transactionList');
+      listEl.innerHTML = '';
+
+      if (data.length === 0) {
+        listEl.innerHTML = '<div class="text-slate-400 text-center py-4">ยังไม่มีรายการ</div>';
+      }
+
+      data.forEach(item => {
+        const amt = parseFloat(item.amount);
+        if (item.type === 'income') income += amt;
+        else expense += amt;
+
+        const isIncome = item.type === 'income';
+        listEl.innerHTML += `
+          <div class="flex justify-between items-center border-b border-slate-100 pb-2">
+            <div>
+              <div class="font-semibold text-slate-800">${item.category} <span class="text-xs font-normal text-slate-400">(${item.transaction_date})</span></div>
+              <div class="text-xs text-slate-500">${item.note}</div>
+            </div>
+            <div class="font-bold ${isIncome ? 'text-emerald-600' : 'text-rose-600'}">
+              ${isIncome ? '+' : '-'}${amt.toLocaleString('th-TH', { minimumFractionDigits: 2 })}
+            </div>
+          </div>
+        `;
+      });
+
+      document.getElementById('totalIncome').innerText = income.toLocaleString('th-TH', { minimumFractionDigits: 2 }) + ' ฿';
+      document.getElementById('totalExpense').innerText = expense.toLocaleString('th-TH', { minimumFractionDigits: 2 }) + ' ฿';
+    }
+
+    loadTransactions();
+  </script>
+</body>
+</html>
