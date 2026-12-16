@@ -1,0 +1,72 @@
+import { createClient } from '@supabase/supabase-js';
+
+const supabase = createClient(
+  process.env.SUPABASE_URL,
+  process.env.SUPABASE_ANON_KEY
+);
+
+export default async function handler(req, res) {
+  if (req.method !== 'POST') {
+    return res.status(405).json({ error: 'Method Not Allowed' });
+  }
+
+  try {
+    const { imageBase64, mimeType } = req.body;
+
+    const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${process.env.GEMINI_API_KEY}`;
+
+    const prompt = `อ่านข้อมูลจากสลิปโอนเงินนี้ แล้วตอบกลับเป็น JSON เท่านั้น ห้ามมีข้อความอื่นปน
+    รูปแบบ JSON:
+    {
+      "type": "expense",
+      "amount": 0.00,
+      "category": "อาหาร",
+      "note": "รายละเอียดสั้นๆ เช่น ชื่อผู้รับเงิน หรือบันทึกช่วยจำในสลิป",
+      "transaction_date": "YYYY-MM-DD HH:mm"
+    }
+    หมายเหตุ:
+    - type: วิเคราะห์ว่าเป็น "income" (รับเงิน) หรือ "expense" (จ่ายเงิน/โอนออก) ค่าเริ่มต้นเป็น expense ยกเว้นระบุชัดเจนว่าเงินเข้า
+    - amount: ตัวเลขจำนวนเงินเท่านั้น ไม่มีลูกน้ำ
+    - category: เลือก 1 หมวดหมู่จาก [อาหาร, เดินทาง/น้ำมัน, ช้อปปิ้ง, บิล/ค่าน้ำไฟ, โอนให้บุคคล, รายรับ, อื่นๆ]
+    - transaction_date: แปลงปี พ.ศ. เป็น ค.ศ.`;
+
+    const geminiRes = await fetch(geminiUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{
+          parts: [
+            { text: prompt },
+            { inline_data: { mime_type: mimeType, data: imageBase64 } }
+          ]
+        }],
+        generationConfig: {
+          response_mime_type: "application/json"
+        }
+      })
+    });
+
+    const geminiData = await geminiRes.json();
+    const rawText = geminiData.candidates[0].content.parts[0].text;
+    const parsedSlip = JSON.parse(rawText);
+
+    const { data, error } = await supabase
+      .from('transactions')
+      .insert([{
+        type: parsedSlip.type || 'expense',
+        amount: parsedSlip.amount || 0,
+        category: parsedSlip.category || 'อื่นๆ',
+        note: parsedSlip.note || '-',
+        transaction_date: parsedSlip.transaction_date || new Date().toISOString()
+      }])
+      .select();
+
+    if (error) throw error;
+
+    return res.status(200).json({ success: true, data: data[0] });
+
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ success: false, error: err.message });
+  }
+}
